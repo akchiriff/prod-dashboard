@@ -537,6 +537,32 @@ function renderData(d) {
   }
 }
 
+async function fetchViaProxy(url) {
+  const proxies = [
+    u => `https://corsproxy.io/?${encodeURIComponent(u)}`,
+    u => `https://api.allorigins.win/get?url=${encodeURIComponent(u)}`,
+    u => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,
+  ];
+
+  for (const makeUrl of proxies) {
+    try {
+      const res = await fetch(makeUrl(url), { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) continue;
+      const text = await res.text();
+      // allorigins devuelve JSON con .contents
+      if (text.trim().startsWith('{')) {
+        try {
+          const json = JSON.parse(text);
+          if (json.contents) return json.contents;
+        } catch(e) {}
+      }
+      // los demás devuelven CSV directo
+      if (text.includes(',') || text.includes('\n')) return text;
+    } catch(e) { /* probar siguiente */ }
+  }
+  throw new Error('Todos los proxies fallaron. Intentá de nuevo en unos segundos.');
+}
+
 async function loadFromSheet() {
   const url = $('sheetUrl').value.trim() || loadUrl();
   if (!url) { setSyncState('', 'Esperando configuración'); return; }
@@ -544,24 +570,21 @@ async function loadFromSheet() {
   setSyncState('loading', 'Cargando datos…');
   $('errorBanner').style.display = 'none';
 
-  // proxy CORS
-  const proxy = `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`;
-
   try {
-    const res = await fetch(proxy);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const json = await res.json();
-    if (!json.contents) throw new Error('Respuesta vacía del proxy');
+    const csv = await fetchViaProxy(url);
+    const data = parseCSV(csv);
 
-    const data = parseCSV(json.contents);
+    // validar que vino algo útil
+    if (Object.keys(data).length === 0) throw new Error('El CSV llegó vacío o no tiene el formato esperado.');
+
     renderData(data);
-
     const t = new Date().toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});
     setSyncState('ok', `Última actualización: ${t}`);
   } catch(err) {
     setSyncState('error', 'Error al cargar');
     $('errorBanner').style.display = 'block';
-    $('errorBanner').textContent = `⚠ No se pudo conectar con el sheet: ${err.message}. Verificá que la URL sea correcta y que el sheet esté publicado como CSV.`;
+    $('errorBanner').innerHTML = `⚠ <strong>No se pudo cargar el sheet.</strong> ${err.message}<br><br>`
+      + `Verificá: (1) el sheet está publicado como CSV · (2) la URL empieza con <em>https://docs.google.com/spreadsheets/</em> y termina en <em>output=csv</em>`;
   }
 }
 
